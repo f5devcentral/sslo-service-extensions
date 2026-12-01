@@ -1,6 +1,6 @@
 ## SSL Orchestrator Service Extension - User Coaching
-## Version: 4.0
-# Version: 20260617-1
+## Version: 4.1
+# Version: 20261123-1
 ## Author: Kevin Stewart, F5 Networks
 
 when RULE_INIT {
@@ -82,10 +82,10 @@ when RULE_INIT {
     ## ===========================================
     ## LOG ENABLED: Use this Boolean option to enable/disable logging of coaching page access
     ## ===========================================
-    set static::LOG_ENABLED 1
+    set static::COACHING_LOG_ENABLED 1
 
     ## ===========================================
-    ## LOG POOL: Use this to indicate a remote HSL logging pool. Logging (LOG_ENABLED) must be enabled (1)
+    ## LOG POOL: Use this to indicate a remote HSL logging pool. Logging (COACHING_LOG_ENABLED) must be enabled (1)
     ## ===========================================
     # set static::LOG_POOL "/Common/my_syslog_pool"
     set static::LOG_POOL ""
@@ -166,10 +166,11 @@ when RULE_INIT {
 
 
 ## Function JUSTIFICATION: Sends error/log messages to local0 (/var/log/ltm) or a defined HSL pool
-proc JUSTIFICATION { msg host hsl } {
+proc JUSTIFICATION { msg host hsl justification } {
+
     ## Set up message content
     set timestr [clock format [clock seconds] -format "%Y-%m-%d %H:%M:%S"]
-    set usermsg "ALERT-COACHING-TRIGGER::${timestr}::client=[IP::client_addr]::host=${host}::${msg}"
+    set usermsg "ALERT-COACHING-TRIGGER::${timestr}::client=[IP::client_addr]::host=${host}::${msg}::${justification}"
 
     ## Set up log output
     if { $hsl ne "" } {
@@ -183,7 +184,7 @@ proc JUSTIFICATION { msg host hsl } {
 
 ## Function HANDLER_RESPONSE: Issues a 302 redirect back to origin URL when request is to /f5_handler_coaching, 
 ##  and handles cookie or ja4 identifier persistence
-proc HANDLER_RESPONSE { identifier hsl } {
+proc HANDLER_RESPONSE { identifier hsl justification } {
     ## Get ctx shared variable from SSLO (stores JA4 fingerprint)
     sharedvar ctx
 
@@ -208,19 +209,18 @@ proc HANDLER_RESPONSE { identifier hsl } {
             set cookie_val ${static::COOKIE_IDENT}
         }
         set cookie_hdr [format "%s=%s; path=/; domain=%s" "f5se_coaching" "${cookie_val}" "[domain [HTTP::host] 2]"]
-
-        if { $static::LOG_ENABLED } { call JUSTIFICATION "User agreed - redirecting to: ${redir}" [HTTP::host] ${hsl} }
-
+        if { $static::COACHING_LOG_ENABLED } { call JUSTIFICATION "User agreed - redirecting to: ${redir}" [HTTP::host] ${hsl} ${justification} }
         HTTP::respond 302 Location "https://${redir}" "Set-Cookie" ${cookie_hdr}
 
     } elseif { ${identifier} eq "ja4" } {
         ## The JA4 option manages state with a local session table containing the JA4+ TLS fingerprint of the client
         if { ! [info exists ctx(ja4)] } {
-            log local0. "USER COACHING ERROR: ja4 set but ctx(ja4) does not exist. The ja4 iRule may be missing"
+            log local0. "USER COACHING ERROR (2): ja4 set but ctx(ja4) does not exist. The ja4 iRule may be missing"
             return
         }
         table set "[IP::client_addr]_[domain [HTTP::host] 2]_${ctx(ja4)}" 1 ${static::JA4_SESSION_TIMER} indef
         set redir [b64decode [URI::decode [lindex [split [HTTP::query] "="] 1]]]
+        if { $static::COACHING_LOG_ENABLED } { call JUSTIFICATION "User agreed - redirecting to: ${redir}" [HTTP::host] ${hsl} ${justification} }
         HTTP::respond 302 Location "https://${redir}"
     }
 }
@@ -230,7 +230,7 @@ when CLIENT_ACCEPTED {
     sharedvar ctx
 
     ## Set hsl value
-    if { ($static::LOG_ENABLED) && ($static::LOG_POOL ne "") } {
+    if { ($static::COACHING_LOG_ENABLED) && ($static::LOG_POOL ne "") } {
         set hsl [HSL::open -proto UDP -pool $static::LOG_POOL]
     } else {
         set hsl ""
@@ -279,7 +279,7 @@ when HTTP_REQUEST priority 10 {
                 if { [HTTP::method] eq "POST" } { 
                     HTTP::collect [HTTP::payload length]
                 } else { 
-                    call HANDLER_RESPONSE $identifier $hsl
+                    call HANDLER_RESPONSE $identifier $hsl ""
                 }
             }
             default {
@@ -331,7 +331,7 @@ when HTTP_REQUEST priority 10 {
     ## -------------------------------------------------------------------
     if { (${identifier} eq "ja4") } {
         if { ! [info exists ctx(ja4)] } {
-            log local0. "USER COACHING ERROR: ja4 set but ctx(ja4) does not exist. The ja4 iRule may be missing"
+            log local0. "USER COACHING ERROR (1): ja4 set but ctx(ja4) does not exist. The ja4 iRule may be missing"
             return
         }
         if { ($ctx(ja4) ne "") && (([info exists ctx(ptcl)]) && ($ctx(ptcl) eq "https")) && ([table lookup "[IP::client_addr]_[domain [HTTP::host] 2]_${ctx(ja4)}"] == 1) } {
@@ -362,7 +362,7 @@ when HTTP_REQUEST priority 10 {
     ## -------------------------------------------------------------------
     if { ([lsearch -exact $static::BLOCKING_CATEGORIES [getfield ${cat} " " 1]] >= 0) } {
         set receive_msg [string map [list "THISHOST" "[HTTP::host]"] $static::BLOCKING_MESSAGE]
-        if { $static::LOG_ENABLED } { call JUSTIFICATION "Request Blocked" [HTTP::host] ${hsl} }
+        if { $static::COACHING_LOG_ENABLED } { call JUSTIFICATION "Request Blocked" [HTTP::host] ${hsl} }
         HTTP::respond 200 content  [subst -nocommands -nobackslashes [ifile get user-blocking-html]] "Connection" "close"
         return
     }
@@ -387,6 +387,10 @@ when HTTP_REQUEST priority 10 {
 ## COACHING return handler
 when HTTP_REQUEST_DATA {
     if { [HTTP::uri] starts_with "/f5_handler_coaching" } {
-        call HANDLER_RESPONSE $identifier $hsl
+        if { [HTTP::payload] starts_with "justification=" } {
+            call HANDLER_RESPONSE $identifier $hsl [HTTP::payload]
+        } else {
+            call HANDLER_RESPONSE $identifier $hsl ""
+        }
     }
 }
