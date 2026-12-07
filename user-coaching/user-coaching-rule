@@ -1,6 +1,6 @@
 ## SSL Orchestrator Service Extension - User Coaching
-## Version: 4.1
-# Version: 20261123-1
+## Version: 4.2
+# Version: 20261207-1
 ## Author: Kevin Stewart, F5 Networks
 
 when RULE_INIT {
@@ -362,7 +362,7 @@ when HTTP_REQUEST priority 10 {
     ## -------------------------------------------------------------------
     if { ([lsearch -exact $static::BLOCKING_CATEGORIES [getfield ${cat} " " 1]] >= 0) } {
         set receive_msg [string map [list "THISHOST" "[HTTP::host]"] $static::BLOCKING_MESSAGE]
-        if { $static::COACHING_LOG_ENABLED } { call JUSTIFICATION "Request Blocked" [HTTP::host] ${hsl} }
+        if { $static::COACHING_LOG_ENABLED } { call JUSTIFICATION "Request Blocked" [HTTP::host] ${hsl} "" }
         HTTP::respond 200 content  [subst -nocommands -nobackslashes [ifile get user-blocking-html]] "Connection" "close"
         return
     }
